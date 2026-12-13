@@ -1,0 +1,41 @@
+name: Import Official Termux Source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-termux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout FaceLess repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download official Termux application source
+        run: |
+          git clone --depth 1 --branch master https://github.com/termux/termux-app.git /tmp/termux-app
+
+      - name: Copy the real source files
+        run: |
+          mkdir -p termux-app
+          rsync -a --delete --exclude='.git' /tmp/termux-app/ termux-app/
+          test -f termux-app/app/build.gradle
+          test -f termux-app/gradlew
+          test -f termux-app/LICENSE.md
+
+      - name: Commit imported source
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add termux-app/
+          if git diff --cached --quiet; then
+            echo "Official Termux source is already up to date."
+          else
+            git commit -m "Import official Termux Android application source"
+            git push origin HEAD:main
+          fi
