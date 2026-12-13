@@ -1,0 +1,81 @@
+name: build
+
+on:
+  push:
+    tags:
+      - ghc-v*
+  pull_request:
+    paths:
+      - "packages/**"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag to be used for github release
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: "/opt/termux/android-sdk"
+      NDK: "/opt/termux/android-ndk"
+    strategy:
+      matrix:
+        target_arch: [aarch64, arm, x86_64, i686]
+      fail-fast: false
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1000
+      - name: Build
+        run: |
+          git clone -b master --single-branch https://github.com/termux/termux-packages.git
+          cp -r ./packages/ghc-cross termux-packages/packages/
+          cp termux-packages/packages/ghc/{always-use-pic,cabal-set-default-prefix,disable-no-pie,elf-types,fix-arch-check,gcc15-fix,hadrian-disable-speed-hack,llvm-21,rts-heap-reservation,unix-extra-libraries}.patch \
+          termux-packages/packages/ghc-cross/
+
+          ./termux-packages/scripts/free-space.sh
+
+          cd termux-packages
+          mkdir -p output
+          CONTAINER_NAME=termux-ghc-builder ./scripts/run-docker.sh \
+          ./build-package.sh -I -a "${{ matrix.target_arch }}" ghc-cross
+
+      - name: Store files
+        uses: actions/upload-artifact@v7
+        with:
+          name: ghc-${{ matrix.target_arch }}
+          path: ./termux-packages/output/*
+
+  create-release:
+    if: github.event_name != 'pull_request'
+    needs:
+      - build
+    runs-on: "ubuntu-latest"
+    permissions:
+      contents: write
+    steps:
+      # Must perform checkout first, since it deletes the target directory
+      # before running, and would therefore delete the downloaded artifacts
+      - uses: actions/checkout@v7
+
+      - name: Get files
+        uses: actions/download-artifact@v8
+
+      - name: Create new release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          release_tag="${GITHUB_REF#refs/*/}"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            release_tag="${{ github.event.inputs.release_tag }}"
+          fi
+
+          if gh release view "$release_tag"; then
+            echo "Updating release '$release_tag' ..."
+            gh release upload "$release_tag" ./ghc-*/*.xz --clobber
+          else
+            echo "Creating release '$release_tag' ..."
+            gh release create "$release_tag" ./ghc-*/*.xz --notes-from-tag
+          fi

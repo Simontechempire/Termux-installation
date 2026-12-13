@@ -1,0 +1,11 @@
+--- a/toolchain/llvm_android/src/llvm_android/builders.py
++++ b/toolchain/llvm_android/src/llvm_android/builders.py
+@@ -145,7 +145,7 @@
+ 
+     @property
+     def llvm_projects(self) -> Set[str]:
+-        proj = {'clang', 'lld', 'clang-tools-extra', 'polly', 'bolt'}
++        proj = {'clang', 'lld', 'clang-tools-extra', 'polly', 'bolt', 'mlir'}
+         if self.build_lldb:
+             proj.add('lldb')
+         return proj

@@ -1,0 +1,9 @@
+---
+- id: termux-language-server-check
+  name: termux language server check
+  description: >
+    Check bash
+  language: python
+  types:
+    - bash
+  entry: termux-language-server --check

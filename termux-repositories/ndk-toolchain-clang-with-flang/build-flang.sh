@@ -1,0 +1,152 @@
+#!/bin/bash
+
+set -e -o pipefail -u
+
+: ${BUILD_ARCH_OR_TYPE:=host}
+: ${DEFAULT_ANDROID_API_LEVEL:=24}
+: ${FLANG_MAKE_PROCESSES:=1}
+: ${JAVA_HOME:=/usr/lib/jvm/java-17-openjdk-amd64}
+
+SCRIPT_DIR="$(cd "$(dirname "$0")"; pwd)"
+. "$SCRIPT_DIR"/termux_download.sh
+
+# Setup Android NDK
+CLANG_VERSION_MAJOR="21"
+TERMUX_NDK_VERSION="30"
+export ANDROID_NDK="$HOME/lib/android-ndk-r$TERMUX_NDK_VERSION"
+export NDK="$ANDROID_NDK"
+export TERMUX_PKG_TMPDIR="/tmp"
+ANDROID_NDK_FILE=android-ndk-r${TERMUX_NDK_VERSION}-linux.zip
+ANDROID_NDK_SHA256=753611f410d002cfcd3f3dc2ef49aad532089d3180b436c060a90bf0fcb64df2
+if [ ! -d "$NDK" ]; then
+	mkdir -p "$NDK"
+	pushd "$NDK/.."
+	rm -Rf "$(basename "$NDK")"
+
+	# https://developer.android.com/ndk/downloads
+	echo "Downloading Android NDK..."
+	termux_download https://dl.google.com/android/repository/${ANDROID_NDK_FILE} \
+		ndk-r${TERMUX_NDK_VERSION}.zip \
+		$ANDROID_NDK_SHA256
+	rm -Rf android-ndk-r$TERMUX_NDK_VERSION
+	unzip -q ndk-r${TERMUX_NDK_VERSION}.zip
+
+	# Remove unused parts
+	rm -Rf android-ndk-r$TERMUX_NDK_VERSION/sources/cxx-stl/system
+	popd # termux-packages
+fi
+
+# Apply patches
+patch -p1 -d $(pwd)/out/llvm-project < "$SCRIPT_DIR"/flang-undef-macros.patch
+patch -p1 -d $(pwd)/out/llvm-project < "$SCRIPT_DIR"/flang-undef-macros-2.patch
+patch -p1 -d $(pwd)/out/llvm-project < "$SCRIPT_DIR"/flang-use-libandroid-math-complex.patch
+patch -p1 -d $(pwd)/out/llvm-project < "$SCRIPT_DIR"/flang-do-not-use-timespec_get.patch
+patch -p1 -d $(pwd)/out/llvm-project < "$SCRIPT_DIR"/flang-cmake-modules-missing-include.patch
+
+ANDROID_TRIPLE="$BUILD_ARCH_OR_TYPE-linux-android"
+CC_HOST_PLATFORM=$BUILD_ARCH_OR_TYPE-linux-android$DEFAULT_ANDROID_API_LEVEL
+if [ $BUILD_ARCH_OR_TYPE = arm ]; then
+	ANDROID_TRIPLE="armv7a-linux-androideabi"
+	CC_HOST_PLATFORM=armv7a-linux-androideabi$DEFAULT_ANDROID_API_LEVEL
+elif [ $BUILD_ARCH_OR_TYPE = host ]; then
+	CC_HOST_PLATFORM=x86_64-linux-gnu
+fi
+
+# Build tablegen
+mkdir -p build-tblgen
+pushd build-tblgen
+cmake -G Ninja "-DCMAKE_BUILD_TYPE=Release" \
+				"-DLLVM_TARGETS_TO_BUILD=AArch64;ARM;BPF;RISCV;WebAssembly;X86" \
+				"-DLLVM_ENABLE_PROJECTS=clang;mlir" \
+				$(pwd)/../out/llvm-project/llvm
+ninja -j $(nproc) clang-tblgen mlir-tblgen
+export PATH="$(pwd)/bin:$PATH"
+popd # build-tblgen
+
+# See http://llvm.org/docs/CMake.html:
+_EXTRA_CONFIGURE_ARGS="
+-DCMAKE_BUILD_TYPE=MinSizeRel
+-DLLVM_ENABLE_PIC=ON
+-DLLVM_LINK_LLVM_DYLIB=ON
+-DLLVM_TARGETS_TO_BUILD=all
+-DLLVM_ENABLE_FFI=ON
+-DFLANG_DEFAULT_LINKER=lld
+-DMLIR_INSTALL_AGGREGATE_OBJECTS=OFF
+-DFLANG_ENABLE_WERROR=OFF
+-DFLANG_INCLUDE_TESTS=OFF
+-DLLVM_ENABLE_ASSERTIONS=On
+-DLLVM_LIT_ARGS=-v
+-DLLVM_DIR=$(pwd)/out/stage2-install/lib/cmake/llvm
+-DCLANG_DIR=$(pwd)/out/stage2-install/lib/cmake/clang
+-DClang_DIR=$(pwd)/out/stage2-install/lib/cmake/clang
+-DMLIR_DIR=$(pwd)/out/stage2-install/lib/cmake/mlir
+-DCLANG_TABLEGEN=$(pwd)/build-tblgen/bin/clang-tblgen
+-DMLIR_TABLEGEN_EXE=$(pwd)/build-tblgen/bin/mlir-tblgen
+-DLLVM_HOST_TRIPLE=${CC_HOST_PLATFORM/-/-unknown-}
+"
+
+_CONFIGURE_ARGS=()
+_SRCDIR=""
+if [ "$BUILD_ARCH_OR_TYPE" != "host" ]; then
+	# Use the newly built toolchain
+	export NDK_STANDALONE_TOOLCHAIN_DIR="$(pwd)/out/flang-toolchain"
+	rm -rf $NDK_STANDALONE_TOOLCHAIN_DIR
+	mkdir -p $NDK_STANDALONE_TOOLCHAIN_DIR/sysroot
+	cp -Rf $(pwd)/out/install/linux-x86/clang-dev/* $NDK_STANDALONE_TOOLCHAIN_DIR/
+	cp -Rf $(pwd)/build-host-install/* $NDK_STANDALONE_TOOLCHAIN_DIR/
+	cp -Rf $ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/* $NDK_STANDALONE_TOOLCHAIN_DIR/sysroot/
+	cat <<- EOF > "$NDK_STANDALONE_TOOLCHAIN_DIR/bin/${ANDROID_TRIPLE}-flang-new"
+	#!/usr/bin/env bash
+	if [[ "\$1" != "-cpp" && "\$1" != "-fc1" ]]; then
+		"$NDK_STANDALONE_TOOLCHAIN_DIR/bin/flang-new" --target="${ANDROID_TRIPLE}${DEFAULT_ANDROID_API_LEVEL}" -D__ANDROID_API__="$DEFAULT_ANDROID_API_LEVEL" "\$@"
+	else
+		# Target is already an argument.
+		"$NDK_STANDALONE_TOOLCHAIN_DIR/bin/flang-new" "\$@"
+	fi
+	EOF
+	chmod u+x "$NDK_STANDALONE_TOOLCHAIN_DIR/bin/${ANDROID_TRIPLE}-flang-new"
+
+	CMAKE_PROC=$BUILD_ARCH_OR_TYPE
+	test $CMAKE_PROC == "arm" && CMAKE_PROC='armv7-a'
+	test $CMAKE_PROC == "aarch64" && CMAKE_PROC='arm64-v8a'
+	_CONFIGURE_ARGS+=("-DCMAKE_SYSTEM_NAME=Android")
+	_CONFIGURE_ARGS+=("-DCMAKE_ANDROID_ARCH_ABI=$CMAKE_PROC")
+	_CONFIGURE_ARGS+=("-DCMAKE_SYSTEM_VERSION=$DEFAULT_ANDROID_API_LEVEL")
+	_CONFIGURE_ARGS+=("-DCMAKE_ANDROID_NDK=$ANDROID_NDK")
+	_CONFIGURE_ARGS+=("-DCMAKE_SKIP_INSTALL_RPATH=ON")
+	_CONFIGURE_ARGS+=("-DCLANG_VERSION_MAJOR=$CLANG_VERSION_MAJOR")
+	_CONFIGURE_ARGS+=("-DLLVM_ENABLE_RUNTIMES=flang-rt")
+	_CONFIGURE_ARGS+=("-DCMAKE_Fortran_COMPILER=$NDK_STANDALONE_TOOLCHAIN_DIR/bin/${ANDROID_TRIPLE}-flang-new")
+	_CONFIGURE_ARGS+=("-DCMAKE_Fortran_COMPILER_WORKS=yes")
+	_SRCDIR="$(pwd)/out/llvm-project/runtimes"
+else
+	_CONFIGURE_ARGS+=("-DCMAKE_C_COMPILER=$(pwd)/out/stage2-install/bin/clang")
+	_CONFIGURE_ARGS+=("-DCMAKE_CXX_COMPILER=$(pwd)/out/stage2-install/bin/clang++")
+	_CONFIGURE_ARGS+=("-DCMAKE_LINKER=$(pwd)/out/stage2-install/bin/ld.lld")
+	_CONFIGURE_ARGS+=("-DCMAKE_CXX_FLAGS=-stdlib=libc++ -Wno-deprecated-copy")
+	_CONFIGURE_ARGS+=("-DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++")
+	_CONFIGURE_ARGS+=("-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../lib/x86_64-unknown-linux-gnu:\$ORIGIN/../lib")
+	export LD_LIBRARY_PATH="$(pwd)/out/stage2-install/lib:$(pwd)/out/stage2-install/lib/x86_64-unknown-linux-gnu:${LD_LIBRARY_PATH:-}"
+	_SRCDIR="$(pwd)/out/llvm-project/flang"
+fi
+
+mkdir -p build-$BUILD_ARCH_OR_TYPE-install
+
+mkdir -p build-$BUILD_ARCH_OR_TYPE
+pushd build-$BUILD_ARCH_OR_TYPE
+cmake -G Ninja "${_CONFIGURE_ARGS[@]}" \
+				-DCMAKE_INSTALL_PREFIX=$(pwd)/../build-$BUILD_ARCH_OR_TYPE-install \
+				-DDOXYGEN_EXECUTABLE= \
+				-DBUILD_TESTING=OFF \
+				$_EXTRA_CONFIGURE_ARGS \
+				$_SRCDIR
+ninja -j $FLANG_MAKE_PROCESSES
+if [ "$BUILD_ARCH_OR_TYPE" == "host" ]; then
+	ninja -j $FLANG_MAKE_PROCESSES install
+else
+	cp flang-rt/lib/lib*.a $(pwd)/../build-$BUILD_ARCH_OR_TYPE-install/
+fi
+popd # build-$BUILD_ARCH_OR_TYPE
+
+mkdir -p ./output-flang
+tar -cjf ./output-flang/package-flang-$BUILD_ARCH_OR_TYPE.tar.bz2 build-$BUILD_ARCH_OR_TYPE-install
