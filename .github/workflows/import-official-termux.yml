@@ -115,5 +115,9 @@ jobs:
             echo "Official Termux source is already up to date."
           else
             git commit -m "Import complete official Termux source repository collection"
+            # Another workflow or maintainer may update main during this long import.
+            # Rebase this import commit on the newest main before pushing.
+            git fetch origin main
+            git rebase origin/main
             git push origin HEAD:main
           fi
