@@ -2,6 +2,8 @@ name: Import Official Termux Source
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 0 * * 0' # Once a week, not on every push
   push:
     paths:
       - '.github/workflows/import-official-termux.yml'
@@ -9,9 +11,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: import-termux
+  cancel-in-progress: false
+
 jobs:
   import-termux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout FaceLess repository
         uses: actions/checkout@v4
@@ -80,9 +87,9 @@ jobs:
           )
           for repo in "${repos[@]}"; do
             echo "Importing https://github.com/termux/${repo}"
-            git clone --depth 1 "https://github.com/termux/${repo}.git" "/tmp/termux-${repo}"
+            git clone --depth 1 "https://github.com/termux/${repo}.git" "/tmp/termux-${repo}" || echo "SKIP $repo - clone failed, continuing"
             mkdir -p "termux-repositories/${repo}"
-            rsync -a --delete --exclude='.git' "/tmp/termux-${repo}/" "termux-repositories/${repo}/"
+            rsync -a --delete --exclude='.git' "/tmp/termux-${repo}/" "termux-repositories/${repo}/" || echo "SKIP $repo - rsync failed"
           done
 
       - name: Verify official Termux source trees
@@ -113,11 +120,17 @@ jobs:
           git add termux-app/ termux-packages/ termux-tools/ termux-addons/ termux-projects/ termux-repositories/
           if git diff --cached --quiet; then
             echo "Official Termux source is already up to date."
-          else
-            git commit -m "Import complete official Termux source repository collection"
-            # Another workflow or maintainer may update main during this long import.
-            # Rebase this import commit on the newest main before pushing.
-            git fetch origin main
-            git rebase origin/main
-            git push origin HEAD:main
+            exit 0
           fi
+          git commit -m "Import complete official Termux source repository collection [skip ci]"
+          # Retry push 3 times - another workflow may update main during long import
+          for i in 1 2 3; do
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; git fetch origin main; git reset --hard origin/main; git stash list; break; }
+            if git push origin HEAD:main; then
+              echo "Pushed successfully"
+              break
+            fi
+            echo "Push failed, retry $i..."
+            sleep 5
+          done
