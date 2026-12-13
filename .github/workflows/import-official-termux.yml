@@ -2,6 +2,9 @@ name: Import Official Termux Source
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/import-official-termux.yml'
 
 permissions:
   contents: write
