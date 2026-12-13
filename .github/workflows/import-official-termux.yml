@@ -34,6 +34,8 @@ jobs:
           rsync -a --delete --exclude='.git' /tmp/termux-packages/ termux-packages/
           test -f termux-packages/build-package.sh
           test -d termux-packages/packages
+          test -d termux-packages/root-packages
+          test -d termux-packages/x11-packages
           test -f termux-packages/LICENSE.md
 
       - name: Import official Termux tools
@@ -52,25 +54,40 @@ jobs:
             rsync -a --delete --exclude='.git' "/tmp/${repo}/" "termux-addons/${repo}/"
           done
 
+      - name: Import additional official Termux projects
+        run: |
+          set -e
+          mkdir -p termux-projects
+          for repo in termux-api-package proot-distro termux-services termux-gui termux-create-package termux-auth termux-elf-cleaner termux-exec-package termux-failsafe termux-am-socket termux-am-library termux-core-package termux-fix-shebang tsu; do
+            git clone --depth 1 "https://github.com/termux/${repo}.git" "/tmp/${repo}"
+            mkdir -p "termux-projects/${repo}"
+            rsync -a --delete --exclude='.git' "/tmp/${repo}/" "termux-projects/${repo}/"
+          done
+
       - name: Verify imported source trees
         run: |
           test -f termux-app/app/build.gradle
           test -f termux-packages/build-package.sh
           test -d termux-packages/packages
+          test -d termux-packages/root-packages
+          test -d termux-packages/x11-packages
           test -d termux-tools
           test -d termux-addons/termux-api
           test -d termux-addons/termux-boot
           test -d termux-addons/termux-styling
-          find termux-app termux-packages termux-tools termux-addons -type f | wc -l
+          test -f termux-projects/proot-distro/README.md
+          test -f termux-projects/termux-services/README.md
+          test -d termux-projects/termux-api-package
+          find termux-app termux-packages termux-tools termux-addons termux-projects -type f | wc -l
 
       - name: Commit imported official source
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add termux-app/ termux-packages/ termux-tools/ termux-addons/
+          git add termux-app/ termux-packages/ termux-tools/ termux-addons/ termux-projects/
           if git diff --cached --quiet; then
             echo "Official Termux source is already up to date."
           else
-            git commit -m "Import official Termux application, packages, tools and add-ons"
+            git commit -m "Import additional official Termux projects and tools"
             git push origin HEAD:main
           fi
