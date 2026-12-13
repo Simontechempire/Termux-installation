@@ -16,26 +16,58 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Download official Termux application source
+      - name: Import official Termux application
         run: |
-          git clone --depth 1 --branch master https://github.com/termux/termux-app.git /tmp/termux-app
-
-      - name: Copy the real source files
-        run: |
+          git clone --depth 1 https://github.com/termux/termux-app.git /tmp/termux-app
           mkdir -p termux-app
           rsync -a --delete --exclude='.git' /tmp/termux-app/ termux-app/
-          test -f termux-app/app/build.gradle
           test -f termux-app/gradlew
           test -f termux-app/LICENSE.md
 
-      - name: Commit imported source
+      - name: Import official Termux package build system
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-packages.git /tmp/termux-packages
+          mkdir -p termux-packages
+          rsync -a --delete --exclude='.git' /tmp/termux-packages/ termux-packages/
+          test -f termux-packages/build-package.sh
+          test -d termux-packages/packages
+          test -f termux-packages/LICENSE.md
+
+      - name: Import official Termux tools
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-tools.git /tmp/termux-tools
+          mkdir -p termux-tools
+          rsync -a --delete --exclude='.git' /tmp/termux-tools/ termux-tools/
+
+      - name: Import official Termux add-ons
+        run: |
+          set -e
+          mkdir -p termux-addons
+          for repo in termux-api termux-boot termux-float termux-styling termux-tasker termux-widget termux-x11; do
+            git clone --depth 1 "https://github.com/termux/${repo}.git" "/tmp/${repo}"
+            mkdir -p "termux-addons/${repo}"
+            rsync -a --delete --exclude='.git' "/tmp/${repo}/" "termux-addons/${repo}/"
+          done
+
+      - name: Verify imported source trees
+        run: |
+          test -f termux-app/app/build.gradle
+          test -f termux-packages/build-package.sh
+          test -d termux-packages/packages
+          test -d termux-tools
+          test -d termux-addons/termux-api
+          test -d termux-addons/termux-boot
+          test -d termux-addons/termux-styling
+          find termux-app termux-packages termux-tools termux-addons -type f | wc -l
+
+      - name: Commit imported official source
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add termux-app/
+          git add termux-app/ termux-packages/ termux-tools/ termux-addons/
           if git diff --cached --quiet; then
             echo "Official Termux source is already up to date."
           else
-            git commit -m "Import official Termux Android application source"
+            git commit -m "Import official Termux application, packages, tools and add-ons"
             git push origin HEAD:main
           fi
